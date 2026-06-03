@@ -117,7 +117,12 @@
   }
 
   function renderMargin(rows) {
-    const m = window.DERIVE.grossMargin(rows).sort((a, b) => a.margin_pct - b.margin_pct);
+    // Scope to month-to-date so margin and monthly-recon panels share a window.
+    // (trace P2: the two panels MUST reconcile at default render, not just in
+    // the README's same-input smoke test.)
+    const month = window.MOCK.today.slice(0, 7);
+    const monthRows = rows.filter((r) => r.date.startsWith(month));
+    const m = window.DERIVE.grossMargin(monthRows).sort((a, b) => a.margin_pct - b.margin_pct);
     $("#margin-body").innerHTML = m.map((x) => {
       const cls = x.margin_pct < 0.05 ? "bad" : (x.margin_pct < 0.15 ? "warn" : "good");
       return `
@@ -146,55 +151,98 @@
 
   // -------------------------------------------------------------------------
   // AI SIDEBAR — annotations are derived from the same rows.
-  // No "magic" — every callout is a derivation the user could re-run themselves.
+  //
+  // Detection works at (market, sku) granularity over a recent-7d vs prior-7d
+  // window so the seeded drift stories surface stably even on the default
+  // ALL-markets view (trace P3). Each callout names the market it found.
+  //
+  // Three detector categories, one callout each (best-evidence per category):
+  //   1. ACoS drift          — biggest 7d-vs-prior-7d ACoS jump
+  //   2. Refund spike        — biggest 7d-vs-prior-7d refund-rate jump
+  //   3. Listing units drop  — biggest 7d-vs-prior-7d unit drop
   // -------------------------------------------------------------------------
   function renderAiSidebar(rows) {
+    const today = new Date(window.MOCK.today + "T00:00:00Z");
+    const daysAgo = (iso) => Math.round((today - new Date(iso + "T00:00:00Z")) / 86400000);
+
+    // Bucket rows into recent-7d and prior-7d, keyed by (market, sku).
+    const buckets = {}; // "MARKET|SKU" -> {recent:{...}, prior:{...}}
+    rows.forEach((r) => {
+      const k = `${r.market}|${r.sku}`;
+      const da = daysAgo(r.date);
+      let bucket = null;
+      if (da < 7) bucket = "recent";
+      else if (da < 14) bucket = "prior";
+      if (!bucket) return;
+      if (!buckets[k]) buckets[k] = { market: r.market, sku: r.sku, recent: zeroAgg(), prior: zeroAgg() };
+      const b = buckets[k][bucket];
+      b.units    += r.units_sold;
+      b.revenue  += r.revenue_usd;
+      b.spend    += r.ad_spend_usd;
+      b.refunds  += r.refund_amount_usd;
+    });
+
+    function zeroAgg() { return { units: 0, revenue: 0, spend: 0, refunds: 0 }; }
+    const cells = Object.values(buckets);
     const callouts = [];
 
-    // 1. ACoS drift detector
-    const ads = window.DERIVE.aggregateAds(rows);
-    const driftSku = ads.skuRollup
-      .filter((x) => x.spend > 50)
-      .sort((a, b) => b.acos - a.acos)[0];
-    if (driftSku && driftSku.acos > 0.28) {
+    // 1. ACoS jump (recent_acos − prior_acos). Floor on prior revenue so we
+    //    don't fire on noise from a near-zero baseline.
+    const acosCandidates = cells
+      .filter((c) => c.prior.revenue > 200 && c.recent.revenue > 200)
+      .map((c) => ({
+        ...c,
+        recent_acos: c.recent.spend / c.recent.revenue,
+        prior_acos:  c.prior.spend  / c.prior.revenue,
+      }))
+      .map((c) => ({ ...c, delta: c.recent_acos - c.prior_acos }))
+      .sort((a, b) => b.delta - a.delta);
+    const acosTop = acosCandidates[0];
+    if (acosTop && acosTop.delta > 0.04) {
       callouts.push({
         who: "AmazonOps AI",
         tone: "alert",
-        body: `<b>${skuName(driftSku.sku)}</b> 在${marketLabel()}过去 30 天 ACoS = <b>${fmtPct(driftSku.acos)}</b>，明显高于 22% 基线。建议先看广告组预算分配 / 关键词出价。`,
+        body: `<b>${skuName(acosTop.sku)}</b> 在 <b>${marketName(acosTop.market)}</b> 近 7 天 ACoS = <b>${fmtPct(acosTop.recent_acos)}</b>（前 7 天 ${fmtPct(acosTop.prior_acos)}），抬升 ${fmtSignedPct(acosTop.delta)}。先看广告组预算分配 / 关键词出价。`,
       });
     }
 
-    // 2. Refund spike detector — last 7 days only, so a recent spike isn't diluted
-    //    by 30 days of normal refund activity.
-    const today = new Date(window.MOCK.today + "T00:00:00Z");
-    const recentRows = rows.filter((r) => {
-      const days_ago = Math.round((today - new Date(r.date + "T00:00:00Z")) / 86400000);
-      return days_ago < 7;
-    });
-    const margin7 = window.DERIVE.grossMargin(recentRows);
-    const refundSku = margin7
-      .map((x) => ({ ...x, refund_share: x.revenue > 0 ? x.refunds / x.revenue : 0 }))
-      .sort((a, b) => b.refund_share - a.refund_share)[0];
-    if (refundSku && refundSku.refund_share > 0.05 && refundSku.revenue > 100) {
+    // 2. Refund rate jump (recent_share − prior_share).
+    const refundCandidates = cells
+      .filter((c) => c.prior.revenue > 200 && c.recent.revenue > 200)
+      .map((c) => ({
+        ...c,
+        recent_share: c.recent.refunds / c.recent.revenue,
+        prior_share:  c.prior.refunds  / c.prior.revenue,
+      }))
+      .map((c) => ({ ...c, delta: c.recent_share - c.prior_share }))
+      .sort((a, b) => b.delta - a.delta);
+    const refundTop = refundCandidates[0];
+    if (refundTop && refundTop.delta > 0.02) {
       callouts.push({
         who: "AmazonOps AI",
         tone: "alert",
-        body: `<b>${skuName(refundSku.sku)}</b> 在${marketLabel()}近 7 天退款占比 = <b>${fmtPct(refundSku.refund_share)}</b>，明显高于历史。可以拉一下最近 5 天的差评 / 退款理由。`,
+        body: `<b>${skuName(refundTop.sku)}</b> 在 <b>${marketName(refundTop.market)}</b> 近 7 天退款占比 = <b>${fmtPct(refundTop.recent_share)}</b>（前 7 天 ${fmtPct(refundTop.prior_share)}），上升 ${fmtSignedPct(refundTop.delta)}。可以拉差评 / 退款理由。`,
       });
     }
 
-    // 3. Listing drift detector (units 7d vs prev 7d)
-    const list = window.DERIVE.listingsRollup(rows);
-    const dropSku = list.filter((x) => x.prev7_units > 20).sort((a, b) => a.drift - b.drift)[0];
-    if (dropSku && dropSku.drift < -0.30) {
+    // 3. Listing units drop (recent_units / prior_units − 1).
+    const dropCandidates = cells
+      .filter((c) => c.prior.units > 20)
+      .map((c) => ({
+        ...c,
+        drift: (c.recent.units - c.prior.units) / c.prior.units,
+      }))
+      .sort((a, b) => a.drift - b.drift);
+    const dropTop = dropCandidates[0];
+    if (dropTop && dropTop.drift < -0.25) {
       callouts.push({
         who: "DataAnalyst AI",
         tone: "warn",
-        body: `<b>${skuName(dropSku.sku)}</b> 在${marketLabel()}近 7 天销量 ${fmtSignedPct(dropSku.drift)}（vs 前 7 天）。先看是否丢 Buy Box 或竞品降价。`,
+        body: `<b>${skuName(dropTop.sku)}</b> 在 <b>${marketName(dropTop.market)}</b> 近 7 天销量 ${fmtSignedPct(dropTop.drift)}（${dropTop.prior.units} → ${dropTop.recent.units} 件）。先看是否丢 Buy Box 或竞品降价。`,
       });
     }
 
-    // 4. Always-on context line
+    // Always-on context line — month-to-date.
     const recon = window.DERIVE.monthlyReconciliation(rows);
     callouts.push({
       who: "DataAnalyst AI",
@@ -207,6 +255,11 @@
         <div class="ai-who">${c.who}</div>
         <div class="ai-body">${c.body}</div>
       </div>`).join("");
+  }
+
+  function marketName(code) {
+    const m = window.MOCK.markets.find((x) => x.code === code);
+    return m ? m.label : code;
   }
 
   function marketLabel() {

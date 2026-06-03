@@ -43,33 +43,50 @@ js/app.js            ← 渲染逻辑 + AI 侧栏批注规则
   - DEMO-SKU-002 在 US 市场近 5 天退款率上升 → 触发 AmazonOps AI 警报
   - DEMO-SKU-005 在 JP 市场近 6 天销量减半 → 触发 DataAnalyst AI 警告
 
-### Panel ↔ 派生函数对照
+### Panel ↔ 派生函数 ↔ 时间窗对照
 
-| Panel             | 渲染入口（js/app.js）   | 派生函数（js/derive.js）          |
-|-------------------|--------------------------|-----------------------------------|
-| 市场切换          | `bindMarketSwitcher()`  | `filterByMarket(rows, market)`    |
-| Listings 销量榜   | `renderListings()`       | `listingsRollup(rows)`            |
-| 广告 panel        | `renderAds()`            | `aggregateAds(rows)`              |
-| SKU 毛利          | `renderMargin()`         | `grossMargin(rows)`               |
-| 月度对账          | `renderRecon()`          | `monthlyReconciliation(rows)`     |
-| AI 侧栏批注       | `renderAiSidebar()`      | 复用上述全部派生函数              |
+| Panel             | 渲染入口（js/app.js）   | 派生函数（js/derive.js）          | 时间窗      |
+|-------------------|--------------------------|-----------------------------------|-------------|
+| 市场切换          | `bindMarketSwitcher()`  | `filterByMarket(rows, market)`    | —           |
+| 顶部 KPI          | `renderHeader()`         | `monthlyReconciliation()`         | 本月至今    |
+| Listings 销量榜   | `renderListings()`       | `listingsRollup(rows)`            | 近 30 天    |
+| 广告 panel        | `renderAds()`            | `aggregateAds(rows)`              | 近 30 天    |
+| SKU 毛利          | `renderMargin()`         | `grossMargin(monthRows)`          | **本月至今**（同对账） |
+| 月度对账          | `renderRecon()`          | `monthlyReconciliation(rows)`     | 本月至今    |
+| AI 侧栏批注       | `renderAiSidebar()`      | 自包含 (market×sku × 7d-vs-prior) | 近 7 天 vs 前 7 天 |
 
-所有 panel 都从同一份 `window.MOCK.rows` 派生，保证广告 / 毛利 / 对账几个 panel 的口径互相对得上。
+所有 panel 都从同一份 `window.MOCK.rows` 派生。**毛利 panel 跟月度对账 panel 共用"本月至今"窗口**，所以 SKU 毛利 panel 的销售额合计等于对账 panel 的销售额（render 时一致，不只是函数同输入下一致）。
 
-### 单一口径自检
+### 跨 panel 口径自检（脚本）
+
+下面这段会还原 v0.1 的 render 实际口径——毛利 panel 用月度子集，对账 panel 用同样月度子集——所以输出的 revenue / cogs / ads / refunds 四项都应当吻合到分。
 
 ```
-node -e "global.window={}; require('./data/mock.js'); require('./js/derive.js');
-const D=window.DERIVE,M=window.MOCK;
-const june=M.rows.filter(r=>r.date.startsWith('2026-06'));
-const sumMargin=D.grossMargin(june).reduce((a,b)=>a+b.revenue,0);
-const recon=D.monthlyReconciliation(june);
-console.log('margin-panel revenue =', sumMargin.toFixed(2));
-console.log('recon-panel revenue  =', recon.revenue.toFixed(2));
-console.log('match:', Math.abs(sumMargin-recon.revenue)<0.01);"
+node -e "
+global.window={}; 
+require('./data/mock.js'); require('./js/derive.js');
+const D=window.DERIVE, M=window.MOCK;
+const month=M.today.slice(0,7);
+const monthRows=M.rows.filter(r=>r.date.startsWith(month));
+const margin=D.grossMargin(monthRows);
+const recon=D.monthlyReconciliation(M.rows);
+const sum=k=>margin.reduce((a,b)=>a+b[k],0);
+['revenue','cogs','ads','refunds'].forEach(k=>{
+  console.log(k+': margin='+sum(k).toFixed(2)+' recon='+recon[k].toFixed(2)+' match='+(Math.abs(sum(k)-recon[k])<0.01));
+});"
 ```
 
-输出应为 `match: true`。
+每行末应为 `match=true`。
+
+### AI 侧栏 — 默认 ALL 视图必触发的 3 条 seeded 故事
+
+`renderAiSidebar` 在每个 (market, sku) 上比较"近 7 天 vs 前 7 天"的差量，所以播种的 3 个故事在默认全市场视图下也稳定冒出，正文带市场名：
+
+| 检测项     | SKU            | 市场  | 触发阈值      |
+|------------|----------------|-------|---------------|
+| ACoS 抬升  | DEMO-SKU-007   | DE 德国 | 7d−prior > 4pp |
+| 退款上升   | DEMO-SKU-002   | US 美国 | 7d−prior > 2pp |
+| 销量下滑   | DEMO-SKU-005   | JP 日本 | 7d/prior < −25% |
 
 ## 路线图
 
