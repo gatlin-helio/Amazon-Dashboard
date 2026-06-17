@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Amazon 卖家工作台 · 演示</title>
+  <meta name="viewport" content="width=1280" />
+  <link rel="stylesheet" href="css/style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+</head>
+<body>
+
+  <div class="demo-banner">
+    <b>演示数据</b> · 数据全部为虚构，不连接任何 Amazon 卖家账号 / SP-API · Demo data, not a live store
+  </div>
+
+  <header class="app-header">
+    <div>
+      <div class="app-title">
+        Amazon 卖家工作台
+        <span class="demo-tag">DEMO</span>
+      </div>
+    </div>
+    <div class="app-store-meta">
+      店铺：<b>DEMO Store · 演示账号</b> · 上次同步 <b>2026-06-03 08:00 UTC</b>（虚拟）
+    </div>
+  </header>
+
+  <nav class="market-bar">
+    <div class="market-tab active" data-market="ALL">全部市场</div>
+    <div class="market-tab" data-market="US">🇺🇸 美国 · US</div>
+    <div class="market-tab" data-market="UK">🇬🇧 英国 · UK</div>
+    <div class="market-tab" data-market="DE">🇩🇪 德国 · DE</div>
+    <div class="market-tab" data-market="JP">🇯🇵 日本 · JP</div>
+  </nav>
+
+  <section class="kpi-row">
+    <div class="kpi-card">
+      <div class="kpi-label">本月销售额</div>
+      <div class="kpi-value" id="kpi-revenue">—</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">本月净利</div>
+      <div class="kpi-value" id="kpi-net">—</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">毛利率</div>
+      <div class="kpi-value" id="kpi-margin">—</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">本月销量（件）</div>
+      <div class="kpi-value" id="kpi-units">—</div>
+    </div>
+  </section>
+
+  <main class="layout">
+    <div class="panels">
+
+      <!-- LISTINGS -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">Listings · 销量榜</div>
+          <div class="panel-sub">近 30 天 · Top 6</div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>SKU</th>
+              <th class="num">销量</th>
+              <th class="num">销售额</th>
+              <th class="num">7d vs 前 7d</th>
+            </tr>
+          </thead>
+          <tbody id="listings-body"></tbody>
+        </table>
+      </section>
+
+      <!-- ADS (wide) -->
+      <section class="panel panel-wide">
+        <div class="panel-head">
+          <div class="panel-title">广告花费 vs 销售额</div>
+          <div class="panel-sub">近 30 天</div>
+        </div>
+        <div class="ads-summary">
+          <div><div class="label">广告花费 30d</div><div class="value" id="ads-spend">—</div></div>
+          <div><div class="label">总 ACoS</div><div class="value" id="ads-acos">—</div></div>
+        </div>
+        <div class="ads-chart-wrap"><canvas id="ads-chart"></canvas></div>
+        <table>
+          <thead>
+            <tr>
+              <th>SKU · Top 5 by spend</th>
+              <th class="num">广告花费</th>
+              <th class="num">ACoS</th>
+              <th class="num">ROAS</th>
+            </tr>
+          </thead>
+          <tbody id="ads-sku-body"></tbody>
+        </table>
+      </section>
+
+      <!-- MARGIN -->
+      <section class="panel panel-wide">
+        <div class="panel-head">
+          <div class="panel-title">SKU 毛利 · 本月至今</div>
+          <div class="panel-sub">销售额 − COGS − FBA − 广告 − 退款 · 同对账口径</div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>SKU</th>
+              <th class="num">销售额</th>
+              <th class="num">总成本</th>
+              <th class="num">毛利</th>
+              <th class="num">毛利率</th>
+            </tr>
+          </thead>
+          <tbody id="margin-body"></tbody>
+        </table>
+      </section>
+
+      <!-- RECON -->
+      <section class="panel panel-wide">
+        <div class="panel-head">
+          <div class="panel-title">月度对账 · <span id="recon-month">—</span></div>
+          <div class="panel-sub">截至今日</div>
+        </div>
+        <div class="recon-list">
+          <div class="label">销售额</div>            <div class="val" id="recon-revenue">—</div>
+          <div class="label">商品成本（COGS）</div>  <div class="val minus" id="recon-cogs">—</div>
+          <div class="label">FBA / 物流费用</div>    <div class="val minus" id="recon-fba">—</div>
+          <div class="label">广告花费</div>          <div class="val minus" id="recon-ads">—</div>
+          <div class="label">退款</div>              <div class="val minus" id="recon-refunds">—</div>
+          <div class="label net-row">净利 (Net)</div><div class="val net-row" id="recon-net">—</div>
+        </div>
+        <div class="recon-foot">
+          <span>毛利率 <b id="recon-margin-pct">—</b></span>
+          <span>退款件数 <b id="recon-refund-units">—</b></span>
+        </div>
+      </section>
+
+    </div>
+
+    <!-- AI sidebar -->
+    <aside class="ai-sidebar">
+      <div class="ai-sidebar-head">
+        <span class="ai-dot"></span> AI 同事 · 实时观察
+      </div>
+      <div id="ai-callouts"></div>
+      <div style="font-size: 11px; color: #9ca3af; margin-top: 12px; padding-top: 10px; border-top: 1px solid #f3f4f6;">
+        所有提示均从同一份店铺数据派生 · 你可以追问任一条让 AI 拆细。
+      </div>
+    </aside>
+  </main>
+
+  <footer class="app-footer">
+    <b>演示页面 · Demo</b> · 数据为虚构种子生成 · 不连接 Amazon 真实店铺 / SP-API · 仅作产品演示用途
+  </footer>
+
+  <script src="data/mock.js"></script>
+  <script src="js/derive.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
